@@ -860,6 +860,8 @@ public class AudioService extends IAudioService.Stub
 
     // If absolute volume is supported in AVRCP device
     private volatile boolean mAvrcpAbsVolSupported = false;
+    // If GATT Volume Control Service (VCS 0x1844) is supported by the active LE Audio unicast group
+    private volatile boolean mLeAudioAbsVolSupported = true;
 
     /**
      * Total number of audio mode transitions that have occurred.
@@ -1996,6 +1998,8 @@ public class AudioService extends IAudioService.Stub
                 boolean enabled = true;
                 if (dev == AudioSystem.DEVICE_OUT_BLUETOOTH_A2DP) {
                     enabled = mAvrcpAbsVolSupported;
+                } else if (AudioSystem.isBluetoothLeOutUnicastDevice(dev)) {
+                    enabled = mLeAudioAbsVolSupported;
                 }
                 final int result = mAudioSystem.setDeviceAbsoluteVolumeEnabled(dev, /*address=*/"",
                         enabled, stream);
@@ -2683,6 +2687,8 @@ public class AudioService extends IAudioService.Stub
                 boolean enabled = true;
                 if (dev == AudioSystem.DEVICE_OUT_BLUETOOTH_A2DP) {
                     enabled = mAvrcpAbsVolSupported;
+                } else if (AudioSystem.isBluetoothLeOutUnicastDevice(dev)) {
+                    enabled = mLeAudioAbsVolSupported;
                 }
                 final int result = mAudioSystem.setDeviceAbsoluteVolumeEnabled(dev, /*address=*/"",
                         enabled, stream);
@@ -4896,7 +4902,7 @@ public class AudioService extends IAudioService.Stub
             }
 
             if (streamTypeAlias == btContextualStreamAlias
-                    && AudioSystem.isBluetoothLeOutDevice(deviceType)
+                    && isBleAbsoluteVolumeDevice(deviceType)
                     && (flags & AudioManager.FLAG_BLUETOOTH_ABS_VOLUME) == 0) {
                 if (DEBUG_VOL) {
                     Slog.d(TAG, "adjustStreamVolume postSetLeAudioVolumeIndex index="
@@ -6216,6 +6222,8 @@ public class AudioService extends IAudioService.Stub
                             Slog.w(TAG,
                                     "Updating avrcp not supported in onUpdateContextualVolumes");
                         }
+                    } else if (AudioSystem.isBluetoothLeOutUnicastDevice(absDev)) {
+                        enabled = mLeAudioAbsVolSupported;
                     }
                     int newStreamType = adjustAbsoluteVolumeStream(streamType, absDev, targetMode);
                     if (stream != newStreamType) {
@@ -6236,7 +6244,11 @@ public class AudioService extends IAudioService.Stub
                     streamType);
             Set<Integer> absVolumeDeviceTypes = new ArraySet<>(
                     AudioSystem.DEVICE_OUT_ALL_A2DP_SET);
-            absVolumeDeviceTypes.addAll(mAbsVolumeMultiModeCaseDevices);
+            for (int dev : mAbsVolumeMultiModeCaseDevices) {
+                if (!AudioSystem.isBluetoothLeOutUnicastDevice(dev) || mLeAudioAbsVolSupported) {
+                    absVolumeDeviceTypes.add(dev);
+                }
+            }
             absVolumeDeviceTypes.add(AudioSystem.DEVICE_OUT_BLE_BROADCAST);
             absVolumeDeviceTypes.addAll(AudioSystem.DEVICE_OUT_ALL_SCO_SET);
 
@@ -9626,7 +9638,7 @@ public class AudioService extends IAudioService.Stub
             if (selectAbsoluteDevices) {
                 ada = deviceSet.stream().filter(
                         device -> isA2dpAbsoluteVolumeDevice(device.getInternalType())
-                                || AudioSystem.isBluetoothLeOutDevice(
+                                || isBleAbsoluteVolumeDevice(
                                 device.getInternalType())).findFirst();
                 if (ada.isPresent()) {
                     return ada.get();
@@ -9970,7 +9982,9 @@ public class AudioService extends IAudioService.Stub
         if (mFixedVolumeDevices.contains(audioSystemDeviceOut)) {
             return DEVICE_VOLUME_BEHAVIOR_FIXED;
         }
-        if (mAbsVolumeMultiModeCaseDevices.contains(audioSystemDeviceOut)) {
+        if (mAbsVolumeMultiModeCaseDevices.contains(audioSystemDeviceOut)
+                && (!AudioSystem.isBluetoothLeOutUnicastDevice(audioSystemDeviceOut)
+                        || mLeAudioAbsVolSupported)) {
             return DEVICE_VOLUME_BEHAVIOR_ABSOLUTE_MULTI_MODE;
         }
 
@@ -9985,7 +9999,7 @@ public class AudioService extends IAudioService.Stub
         }
 
         if (isA2dpAbsoluteVolumeDevice(audioSystemDeviceOut)
-                || AudioSystem.isBluetoothLeOutDevice(audioSystemDeviceOut)) {
+                || isBleAbsoluteVolumeDevice(audioSystemDeviceOut)) {
             return DEVICE_VOLUME_BEHAVIOR_ABSOLUTE;
         }
         return DEVICE_VOLUME_BEHAVIOR_VARIABLE;
@@ -12813,6 +12827,36 @@ public class AudioService extends IAudioService.Stub
         setAvrcpAbsoluteVolumeSupported(support, /*updateDeviceVolume=*/true);
     }
 
+    /*package*/ void setLeAudioAbsoluteVolumeSupported(boolean support) {
+        if (mLeAudioAbsVolSupported == support) {
+            return;
+        }
+        Log.i(TAG, "setLeAudioAbsoluteVolumeSupported support " + support);
+        sVolumeLogger.enqueue(new EventLogger.StringEvent(
+                "setLeAudioAbsoluteVolumeSupported support=" + support).printLog(TAG));
+        final VolumeStreamState vss;
+        final int streamToDriveAbs = getBluetoothContextualVolumeStream();
+        synchronized (mCachedAbsVolDrivingStreamsLock) {
+            mLeAudioAbsVolSupported = support;
+            for (int bleDev : AudioSystem.DEVICE_OUT_ALL_BLE_UNICAST_SET) {
+                final int streamArg = support ? streamToDriveAbs : AudioSystem.STREAM_DEFAULT;
+                mCachedAbsVolDrivingStreams.put(bleDev, streamToDriveAbs);
+                final int result = mAudioSystem.setDeviceAbsoluteVolumeEnabled(
+                        bleDev, /*address=*/"", support, streamArg);
+                if (result != AudioSystem.AUDIO_STATUS_OK) {
+                    sVolumeLogger.enqueueAndSlog(
+                            new VolumeEvent(VolumeEvent.VOL_ABS_DEVICE_ENABLED_ERROR,
+                                    result, bleDev, support, streamArg).eventToString(),
+                            ALOGE, TAG);
+                }
+            }
+            vss = getVssForStreamOrDefault(streamToDriveAbs);
+        }
+        for (int bleDev : AudioSystem.DEVICE_OUT_ALL_BLE_UNICAST_SET) {
+            sendMsg(mAudioHandler, MSG_SET_DEVICE_VOLUME, SENDMSG_QUEUE, bleDev, 0, vss, 0);
+        }
+    }
+
     /**
      * @return true if there is currently a registered dynamic mixing policy that affects media
      * and is not a render + loopback policy
@@ -15135,6 +15179,7 @@ public class AudioService extends IAudioService.Stub
         pw.print("  mHasVibrator="); pw.println(mHasVibrator);
         pw.print("  mVolumePolicy="); pw.println(mVolumePolicy);
         pw.print("  mAvrcpAbsVolSupported="); pw.println(mAvrcpAbsVolSupported);
+        pw.print("  mLeAudioAbsVolSupported="); pw.println(mLeAudioAbsVolSupported);
         pw.print("  mBtScoOnByApp="); pw.println(mBtScoOnByApp);
         pw.print("  mIsSingleVolume="); pw.println(mIsSingleVolume);
         pw.print("  mUseFixedVolume="); pw.println(mUseFixedVolume);
@@ -17940,7 +17985,7 @@ public class AudioService extends IAudioService.Stub
         } else {
             return hasAbsoluteVolumeDeviceKey
                     || isA2dpAbsoluteVolumeDevice(deviceType)
-                    || AudioSystem.isBluetoothLeOutDevice(deviceType)
+                    || isBleAbsoluteVolumeDevice(deviceType)
                     || deviceType == AudioSystem.DEVICE_OUT_HEARING_AID
                     || AudioSystem.isBluetoothScoOutDevice(deviceType);
         }
@@ -17961,7 +18006,7 @@ public class AudioService extends IAudioService.Stub
         } else {
             return hasAbsoluteVolumeDeviceKey
                     || isA2dpAbsoluteVolumeDevice(ada.getInternalType())
-                    || AudioSystem.isBluetoothLeOutDevice(ada.getInternalType())
+                    || isBleAbsoluteVolumeDevice(ada.getInternalType())
                     || ada.getInternalType() == AudioSystem.DEVICE_OUT_HEARING_AID
                     || AudioSystem.isBluetoothScoOutDevice(ada.getInternalType());
         }
@@ -17974,6 +18019,13 @@ public class AudioService extends IAudioService.Stub
      */
     private boolean isA2dpAbsoluteVolumeDevice(int deviceType) {
         return mAvrcpAbsVolSupported && AudioSystem.DEVICE_OUT_ALL_A2DP_SET.contains(deviceType);
+    }
+
+    private boolean isBleAbsoluteVolumeDevice(int deviceType) {
+        if (AudioSystem.isBluetoothLeOutUnicastDevice(deviceType)) {
+            return mLeAudioAbsVolSupported;
+        }
+        return AudioSystem.isBluetoothLeOutDevice(deviceType);
     }
 
     private boolean isHdmiAbsoluteVolumeDevice(int deviceType) {

@@ -3007,6 +3007,11 @@ public class AudioDeviceInventory {
              */
             mDeviceBroker.setBluetoothA2dpOnInt(true, false /*fromA2dp*/, eventSource);
 
+            if (btInfo.mIsLeOutput && AudioSystem.isBluetoothLeOutUnicastDevice(device)) {
+                final boolean vcsSupported =
+                        mDeviceBroker.isLeAudioVolumeControlSupported(btInfo.mDevice);
+                mDeviceBroker.setLeAudioAbsoluteVolumeSupported(vcsSupported);
+            }
             AudioDeviceAttributes ada = new AudioDeviceAttributes(device, address, name);
             final int res = setApmDeviceConnectionAvailable(ada, codec, false /*deviceSwitch*/);
             if (res == AudioSystem.AUDIO_STATUS_ERROR) {
@@ -3045,8 +3050,11 @@ public class AudioDeviceInventory {
             final int leAudioVolIndex = (volumeIndex == -1)
                     ? mDeviceBroker.getVolumeForDeviceIgnoreMute(streamType, device)
                     : volumeIndex;
-            final int maxIndex = mDeviceBroker.getMaxVssVolumeForStream(streamType);
-            mDeviceBroker.postSetLeAudioVolumeIndex(leAudioVolIndex, maxIndex, streamType);
+            if (!AudioSystem.isBluetoothLeOutUnicastDevice(device)
+                    || mDeviceBroker.isLeAudioVolumeControlSupported(btInfo.mDevice)) {
+                final int maxIndex = mDeviceBroker.getMaxVssVolumeForStream(streamType);
+                mDeviceBroker.postSetLeAudioVolumeIndex(leAudioVolIndex, maxIndex, streamType);
+            }
             mDeviceBroker.postApplyVolumeOnDevice(streamType, device, "makeLeAudioDeviceAvailable");
         }
 
