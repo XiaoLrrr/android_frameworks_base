@@ -48,6 +48,7 @@ import android.bluetooth.BluetoothLeAudioCodecConfig;
 import android.bluetooth.BluetoothLeAudioCodecStatus;
 import android.bluetooth.BluetoothLeAudioPeripheral;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothUuid;
 import android.content.AttributionSource;
 import android.content.Intent;
 import android.media.AudioDeviceAttributes;
@@ -57,6 +58,7 @@ import android.media.AudioSystem;
 import android.media.BluetoothProfileConnectionInfo;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ParcelUuid;
 import android.os.Process;
 import android.os.UserHandle;
 import android.text.TextUtils;
@@ -949,6 +951,45 @@ public class BtHelper {
         }
     }
 
+
+    private static boolean hasVolumeControlUuid(@Nullable BluetoothDevice device) {
+        if (device == null) {
+            return false;
+        }
+        final ParcelUuid[] uuids = device.getUuids();
+        if (uuids == null) {
+            return false;
+        }
+        for (ParcelUuid uuid : uuids) {
+            if (BluetoothUuid.VOLUME_CONTROL.equals(uuid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /*package*/ synchronized boolean isLeAudioVolumeControlSupported(
+            @Nullable BluetoothDevice device) {
+        if (hasVolumeControlUuid(device)) {
+            return true;
+        }
+        if (device == null || mLeAudio == null) {
+            return false;
+        }
+        try {
+            final int groupId = mLeAudio.getGroupId(device);
+            if (groupId != BluetoothLeAudio.GROUP_ID_INVALID) {
+                for (BluetoothDevice peer : mLeAudio.getConnectedDevices()) {
+                    if (mLeAudio.getGroupId(peer) == groupId && hasVolumeControlUuid(peer)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to query LE Audio group VCS support", e);
+        }
+        return false;
+    }
 
     /*package*/ synchronized void setLeAudioVolume(int index, int maxIndex, int streamType) {
         if (mLeAudio == null) {

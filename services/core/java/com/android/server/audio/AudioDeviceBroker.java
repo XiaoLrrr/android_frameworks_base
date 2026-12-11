@@ -1695,6 +1695,14 @@ public class AudioDeviceBroker {
         return mBluetoothA2dpEnabled.get();
     }
 
+    /*package*/ boolean isLeAudioVolumeControlSupported(@Nullable BluetoothDevice device) {
+        return mBtHelper.isLeAudioVolumeControlSupported(device);
+    }
+
+    /*package*/ void setLeAudioAbsoluteVolumeSupported(boolean supported) {
+        mAudioService.setLeAudioAbsoluteVolumeSupported(supported);
+    }
+
     /*package*/ int getLeAudioDeviceGroupId(BluetoothDevice device, int profile) {
         return mBtHelper.getLeAudioDeviceGroupId(device, profile);
     }
